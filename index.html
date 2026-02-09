@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PORTAL LAPOR SIAGA DESA</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body,html{font-family:'Segoe UI',sans-serif;background:#0d1b2a;color:white}
+
+header{background:#b71c1c;padding:15px;text-align:center}
+header h1{color:#ffcc00;animation:blink 1.5s infinite}
+header .info{font-weight:bold}
+
+@keyframes blink{0%,50%,100%{opacity:1}25%,75%{opacity:0}}
+
+.dashboard{display:flex;flex-wrap:wrap;justify-content:center}
+.form-container{background:#1b2a41;padding:20px;margin:15px;border-radius:10px;max-width:400px}
+.form-container h2{text-align:center;color:#ffcc00}
+
+label{color:#ffcc00;font-size:.9rem}
+
+input,select,textarea,button{
+width:100%;padding:10px;margin-bottom:10px;
+border-radius:5px;border:none;
+background:#0d1b2a;color:white
+}
+
+button{background:#ffcc00;color:#000;font-weight:bold;cursor:pointer}
+button:hover{background:#e6b800}
+
+.rt-rw-wrapper{display:flex;gap:10px}
+
+#map{
+height:500px;width:600px;margin:15px;
+border-radius:10px;border:2px solid #ffcc00
+}
+
+#statusLaporan{text-align:center;font-weight:bold;color:#00ff00}
+
+.blink-marker{
+width:30px;height:30px;border-radius:50%;
+border:3px solid white;text-align:center;
+line-height:30px;font-weight:bold;
+animation:blink 1s infinite
+}
+
+.blink-banjir{background:#007bff;color:white}
+.blink-kebakaran{background:#ff0000;color:white}
+.blink-kecelakaan{background:#ff8000;color:white}
+.blink-pencurian{background:#ffff00;color:black}
+.blink-longsor{background:#800080;color:white}
+.blink-lainnya{background:#00ff00;color:black}
+
+#video{width:100%;display:none;border-radius:5px}
+</style>
+</head>
+
+<body>
+
+<header>
+<h1>PORTAL REALTIME LAPOR SIAGA DESA</h1>
+<div class="info">KECAMATAN --- KABUPATEN BONDOWOSO</div>
+</header>
+
+<div class="dashboard">
+<div class="form-container">
+<h2>LAPOR KONDISI DARURAT</h2>
+
+<form id="laporForm">
+<label>Nama Pelapor</label>
+<input id="nama" required>
+
+<div class="rt-rw-wrapper">
+<input id="rt" placeholder="RT" required>
+<input id="rw" placeholder="RW" required>
+</div>
+
+<label>Dusun</label>
+<input id="dusun" required>
+
+<label>Desa</label>
+<input id="desa" required>
+
+<label>Kondisi</label>
+<select id="kondisi" required>
+<option value="">-- Pilih --</option>
+<option>Banjir</option>
+<option>Kebakaran</option>
+<option>Kecelakaan</option>
+<option>Pencurian</option>
+<option>Longsor</option>
+<option>Lainnya</option>
+</select>
+
+<label>Keterangan</label>
+<textarea id="keterangan"></textarea>
+
+<button type="button" id="ambilFotoBtn">📷 Ambil Foto</button>
+<video id="video" autoplay></video>
+<canvas id="canvas" style="display:none;"></canvas>
+
+<button type="submit">Kirim Laporan</button>
+</form>
+
+<div id="statusLaporan"></div>
+</div>
+
+<div id="map"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-database-compat.js"></script>
+
+<script>
+// ===== FIREBASE =====
+firebase.initializeApp({
+  apiKey:"AIzaSyAo-nP5XZGK8NqMsjSiHb64--qqUZgB_eM",
+  databaseURL:"https://siagadesa10-default-rtdb.asia-southeast1.firebasedatabase.app"
+});
+const db=firebase.database();
+
+// ===== MAP =====
+const map=L.map('map').setView([-7.9666,113.8021],14);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+// ===== ICON =====
+const kondisiClass={
+Banjir:'blink-banjir',
+Kebakaran:'blink-kebakaran',
+Kecelakaan:'blink-kecelakaan',
+Pencurian:'blink-pencurian',
+Longsor:'blink-longsor',
+Lainnya:'blink-lainnya'
+};
+
+// ===== AUDIO =====
+const audioMap={
+Banjir:new Audio("banjir.mp3"),
+Kebakaran:new Audio("kebakaran.mp3"),
+Kecelakaan:new Audio("kecelakaan.mp3"),
+Pencurian:new Audio("pencurian.mp3"),
+Longsor:new Audio("longsor.mp3"),
+Lainnya:new Audio("lainnya.mp3")
+};
+
+function bunyikanAlarm(kondisi){
+Object.values(audioMap).forEach(a=>{a.pause();a.currentTime=0;});
+if(!audioMap[kondisi])return;
+const a=audioMap[kondisi];
+a.loop=true;
+a.play().catch(()=>{});
+setTimeout(()=>{a.pause();a.currentTime=0;},60000);
+}
+
+// ===== FOTO MANUAL =====
+let video=document.getElementById('video');
+let canvas=document.getElementById('canvas');
+let fotoData=null;
+let stream=null;
+let kameraAktif=false;
+
+ambilFotoBtn.onclick=async ()=>{
+if(!kameraAktif){
+stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});
+video.srcObject=stream;
+video.style.display='block';
+ambilFotoBtn.innerText="📸 Ambil Sekarang";
+kameraAktif=true;
+}else{
+canvas.width=video.videoWidth;
+canvas.height=video.videoHeight;
+canvas.getContext('2d').drawImage(video,0,0);
+fotoData=canvas.toDataURL('image/png');
+
+stream.getTracks().forEach(t=>t.stop());
+video.style.display='none';
+ambilFotoBtn.innerText="📷 Ambil Foto";
+kameraAktif=false;
+
+alert("Foto berhasil diambil");
+}
+};
+
+// ===== MARKER =====
+function tampilkanMarker(l){
+const icon=L.divIcon({
+className:'blink-marker '+kondisiClass[l.kondisi],
+html:l.kondisi[0]
+});
+
+L.marker([l.lat,l.lon],{icon})
+.addTo(map)
+.bindPopup(`
+<b>${l.kondisi}</b><br>
+Nama: ${l.nama}<br>
+RT/RW: ${l.rt}/${l.rw}<br>
+Dusun: ${l.dusun}<br>
+Desa: ${l.desa}<br>
+${l.foto?`<img src="${l.foto}" width="120">`:''}
+`)
+.openPopup();
+
+bunyikanAlarm(l.kondisi);
+}
+
+// ===== SUBMIT =====
+laporForm.onsubmit=e=>{
+e.preventDefault();
+navigator.geolocation.getCurrentPosition(pos=>{
+const laporan={
+nama:nama.value,
+rt:rt.value,
+rw:rw.value,
+dusun:dusun.value,
+desa:desa.value,
+kondisi:kondisi.value,
+keterangan:keterangan.value,
+lat:pos.coords.latitude,
+lon:pos.coords.longitude,
+foto:fotoData,
+status:"Laporan berhasil dikirim",
+timestamp:Date.now()
+};
+db.ref('laporan').push(laporan);
+tampilkanMarker(laporan);
+statusLaporan.innerText=laporan.status;
+laporForm.reset();
+fotoData=null;
+});
+};
+</script>
+
+</body>
+</html>
